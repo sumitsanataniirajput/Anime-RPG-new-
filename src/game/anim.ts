@@ -90,14 +90,17 @@ export function solvePose(a: AnimIn, p: Pose): { k: number; z: number } {
         return;
       }
       const amp = heavy ? 1.25 : 1;
-      p.bend = (back > 0 ? 0.095 : -0.03) + 0.014 * Math.sin(ph * 2);
-      p.oy = -Math.abs(sn) * 9 * amp;
-      p.crouch = 0.055 * (1 - Math.abs(sn)) * amp + (back > 0 ? 0.03 : 0);
-      p.stride = sn * 19 * amp * back;
-      p.rot = sn * 0.014 + (back > 0 ? 0.02 : -0.01);
-      p.twist = 0.03 * sn;
-      p.wave = 3.5;
-      p.sx = 1 + 0.012 * Math.cos(ph);
+      // Exaggerated but spring-smoothed stride: the whole painted pose now clearly
+      // pitches into each step, lifts between plants, and stretches through the hips.
+      p.bend = (back > 0 ? 0.14 : -0.06) + 0.025 * Math.sin(ph * 2);
+      p.oy = -Math.abs(sn) * 15 * amp;
+      p.crouch = 0.09 * (1 - Math.abs(sn)) * amp + (back > 0 ? 0.04 : 0);
+      p.stride = sn * 27 * amp * back;
+      p.rot = sn * 0.025 + (back > 0 ? 0.028 : -0.015);
+      p.twist = 0.05 * sn;
+      p.wave = 5.5;
+      p.sx = 1 + 0.02 * Math.cos(ph);
+      p.sy = 1 - 0.018 * (1 - Math.abs(sn));
       p.ox = heavy ? 0 : 0;
       return;
     }
@@ -174,13 +177,15 @@ export function solvePose(a: AnimIn, p: Pose): { k: number; z: number } {
           p.twist = -0.06 * u;
           p.stride = -8 * u;
         } else {
-          p.bend = 0.3 * e * e + 0.02;
-          p.rot = 0.17 * e;
-          p.ox = 34 * e;
-          p.crouch = 0.1 * e;
-          p.sx = 1 + 0.07 * e;
-          p.twist = 0.06 * e;
-          p.stride = 20 * e;
+          p.bend = 0.42 * e * e + 0.025;
+          p.rot = 0.22 * e;
+          p.ox = 44 * e;
+          p.crouch = 0.13 * e;
+          p.sx = 1 + 0.1 * e;
+          p.sy = 1 - 0.025 * e;
+          p.twist = 0.09 * e;
+          p.stride = 27 * e;
+          p.wave = 7;
         }
       } else if (idx === 1) {
         // rising reverse slash

@@ -182,6 +182,8 @@ export class Game {
   private parts: Part[] = [];
   private pi = 0;
   private ghosts: Ghost[] = [];
+  // Track gait cycles independently for each fighter so footfalls land on alternating beats.
+  private footstepCycle = new WeakMap<Fighter, number>();
 
   private keys = new Set<string>();
   private edge = { jump: false, atk: false, skill: false, ult: false, dash: false };
@@ -635,7 +637,8 @@ export class Game {
       if (this.hero.id === "sakura") {
         const hits = this.melee(p, c.range, c.dmg, { kb: c.kb, stun: c.stun, heavy: p.combo === 2 });
         const sx = p.x + p.face * 80;
-        this.spawn(3, sx, GROUND - p.y - 120 + (p.combo === 1 ? 30 : 0), p.face, 0, 0.18, 130 + p.combo * 30, "#ff9ec0", p.face > 0 ? (p.combo === 1 ? 0.6 : -0.5) : Math.PI + (p.combo === 1 ? -0.6 : 0.5), 0, "");
+        // A readable, luminous blade arc follows through after the hit frame.
+        this.spawn(3, sx, GROUND - p.y - 120 + (p.combo === 1 ? 30 : 0), p.face, 0, 0.26, 170 + p.combo * 38, p.combo === 2 ? "#fff0a6" : "#ff9ec0", p.face > 0 ? (p.combo === 1 ? 0.6 : -0.5) : Math.PI + (p.combo === 1 ? -0.6 : 0.5), 0, "");
         if (!hits) sfx("swing");
       } else {
         const big = p.combo === 2;
@@ -1417,6 +1420,19 @@ export class Game {
       }
       const frozen = !f.isP && f.frozen > 0;
       stepPose(ps, frozen ? 0 : dt, k, z);
+      // Put a visible dust puff exactly on each alternating foot plant rather than emitting
+      // random particles around the fighter. This makes the run cycle read as locomotion.
+      const gaitRate = f.id === "knight" ? 10.5 : f.id === "luna" ? 13 : f.id === "rogue" ? 17 : 15;
+      const gaitBeat = Math.floor((f.anim * gaitRate) / Math.PI);
+      const prevBeat = this.footstepCycle.get(f);
+      if (f.st === "run" && f.y <= 1 && !frozen && prevBeat !== undefined && gaitBeat !== prevBeat) {
+        const foot = (gaitBeat & 1) ? -1 : 1;
+        const fx = f.x + foot * f.face * 17;
+        const fy = GROUND - f.y - 3;
+        this.spawn(2, fx, fy, 0, 0, 0.22, f.isP ? 25 : 19, f.isP ? "rgba(255,225,245,.55)" : "rgba(210,220,255,.38)");
+        this.spawn(1, fx, fy - 2, -f.face * foot * 30, -18, 0.28, 4, "rgba(255,255,255,.6)");
+      }
+      this.footstepCycle.set(f, gaitBeat);
       this.sampleTrails(f, frozen ? 0 : dt);
     }
   }
