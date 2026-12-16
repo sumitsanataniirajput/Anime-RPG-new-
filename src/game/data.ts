@@ -8,6 +8,9 @@ export interface HeroDef {
   title: string;
   blurb: string;
   style: "Melee" | "Ranged";
+  weapon: string;
+  element: string;
+  lore: string;
   color: string;
   color2: string;
   skillName: string;
@@ -25,6 +28,9 @@ export const HEROES: Record<HeroId, HeroDef> = {
     title: "Blossom Blade Maiden",
     blurb: "A shrine swordswoman who dances through enemies with lightning-fast katana combos.",
     style: "Melee",
+    weapon: "Katana · Hanazakura",
+    element: "Blossom · Wind",
+    lore: "Raised in the Whispering Shrine, Sakura carries a blade that blooms with every strike.",
     color: "#ff5c8a",
     color2: "#ffd0e0",
     skillName: "Crescent Dash",
@@ -40,6 +46,9 @@ export const HEROES: Record<HeroId, HeroDef> = {
     title: "Moonlit Arcanist",
     blurb: "A prodigy mage who controls the battlefield with crystal bolts and falling stars.",
     style: "Ranged",
+    weapon: "Crystal Staff · Selene",
+    element: "Frost · Star",
+    lore: "The youngest arcanist of the Moonlit Court. Her staff channels the light of fallen stars.",
     color: "#58b6ff",
     color2: "#d6efff",
     skillName: "Frost Lance",
@@ -74,6 +83,7 @@ export interface EnemyDef {
   xp: number;
   armor: boolean; // super armour while attacking
   color: string;
+  desc: string;
   attacks: EnemyAtk[];
   boss?: boolean;
 }
@@ -91,6 +101,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     xp: 70,
     armor: false,
     color: "#b46cff",
+    desc: "Fast and slippery. Dashes through you and hurls kunai from range.",
     attacks: [
       { type: "strike", wind: 0.38, range: 150, dmg: 1, weight: 3 },
       { type: "dash", wind: 0.45, range: 420, dmg: 1.2, weight: 3 },
@@ -109,6 +120,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     xp: 130,
     armor: true,
     color: "#4fd1c5",
+    desc: "Slow but armoured. Her greatsword shockwaves cross the whole arena.",
     attacks: [
       { type: "strike", wind: 0.55, range: 200, dmg: 1.3, weight: 3 },
       { type: "slam", wind: 0.8, range: 480, dmg: 1.5, weight: 2 },
@@ -127,6 +139,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     armor: true,
     boss: true,
     color: "#ff3b4e",
+    desc: "The final boss. Awakens at half health with blood orbs and teleport strikes.",
     attacks: [
       { type: "strike", wind: 0.5, range: 230, dmg: 1.2, weight: 3 },
       { type: "slam", wind: 0.7, range: 520, dmg: 1.4, weight: 2 },

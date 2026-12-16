@@ -4,6 +4,7 @@ import { BATTLES, newProfile, xpNeed, type BattleResult, type HeroId, type Profi
 import { sfx } from "./game/sfx";
 import GameView from "./components/GameView";
 import { Defeat, Loading, Result, Select, Title, type ResultInfo } from "./components/screens";
+import { RotateGate } from "./components/Stage";
 
 type Screen = "loading" | "title" | "select" | "battle" | "result" | "final" | "defeat";
 
@@ -23,6 +24,15 @@ function applyXp(p: Profile, xp: number): { profile: Profile; levels: number } {
 const BEST_KEY = "arcana-blossom-best";
 
 export default function App() {
+  return (
+    <>
+      <Game_ />
+      <RotateGate />
+    </>
+  );
+}
+
+function Game_() {
   const [screen, setScreen] = useState<Screen>("loading");
   const [progress, setProgress] = useState(0);
   const [profile, setProfile] = useState<Profile>(newProfile("sakura"));
