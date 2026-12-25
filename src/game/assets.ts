@@ -26,9 +26,6 @@ export interface Anchors {
 
 export interface Spr {
   img: HTMLImageElement; // transparent full body art
-  flash: HTMLCanvasElement; // white silhouette for hit flashes
-  halo: HTMLCanvasElement; // soft coloured glow (padded by HALO_PAD on each side)
-  rim: HTMLCanvasElement; // tinted silhouette used for rim light / telegraph tint
   head: HTMLImageElement;
   url: string;
   headUrl: string;
@@ -38,8 +35,6 @@ export interface Spr {
   anchors: Anchors;
   color: string;
 }
-
-export const HALO_PAD = 36;
 
 export type SprKey = "sakura" | "luna" | "rogue" | "knight" | "boss";
 export type BgKey = "shrine" | "city" | "castle";
@@ -82,35 +77,6 @@ function load(url: string): Promise<HTMLImageElement> {
   });
 }
 
-function silhouette(img: HTMLImageElement, color: string): HTMLCanvasElement {
-  const c = document.createElement("canvas");
-  c.width = img.naturalWidth;
-  c.height = img.naturalHeight;
-  const x = c.getContext("2d")!;
-  x.drawImage(img, 0, 0);
-  x.globalCompositeOperation = "source-in";
-  x.fillStyle = color;
-  x.fillRect(0, 0, c.width, c.height);
-  return c;
-}
-
-/** Soft coloured glow around the silhouette, painted once with shadowBlur (works in every browser). */
-function makeHalo(img: HTMLImageElement, color: string): HTMLCanvasElement {
-  const w = img.naturalWidth;
-  const h = img.naturalHeight;
-  const sil = silhouette(img, color);
-  const c = document.createElement("canvas");
-  c.width = w + HALO_PAD * 2;
-  c.height = h + HALO_PAD * 2;
-  const x = c.getContext("2d")!;
-  const off = c.width + 50; // draw the silhouette off-canvas, keep only its shadow
-  x.shadowColor = color;
-  x.shadowBlur = 26;
-  x.shadowOffsetX = off;
-  for (let i = 0; i < 2; i++) x.drawImage(sil, HALO_PAD - off, HALO_PAD);
-  return c;
-}
-
 let loaded = false;
 export async function loadAssets(onProgress?: (p: number) => void): Promise<void> {
   if (loaded) return;
@@ -127,7 +93,7 @@ export async function loadAssets(onProgress?: (p: number) => void): Promise<void
         load(d.head).then((i) => (tick(), i)),
       ]);
       sprites[k] = {
-        img, head, flash: silhouette(img, "#fff"), halo: makeHalo(img, d.color), rim: silhouette(img, d.color),
+        img, head,
         url: d.url, headUrl: d.head, w: d.w, h: d.h, ax: d.ax, anchors: d.anchors, color: d.color,
       };
     }),

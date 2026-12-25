@@ -1,3 +1,4 @@
+import FighterPreview from "./FighterPreview";
 import type { ReactNode } from "react";
 import { sprites, backgrounds } from "../game/assets";
 import { BATTLES, ENEMIES, HEROES, heroStats, xpNeed, type BattleResult, type HeroId, type Profile } from "../game/data";
@@ -105,7 +106,9 @@ export function Title({ onStart, best }: { onStart: () => void; best: number }) 
         <div className="mt-5 glass rounded-2xl px-7 py-3 text-lg text-white/90 anim-fade-up" style={{ animationDelay: ".4s" }}>
           <Key k="A/D" /> Move <span className="mx-2 text-white/30">|</span>
           <Key k="W" /> Jump ×2 <span className="mx-2 text-white/30">|</span>
-          <Key k="J" /> Combo <span className="mx-2 text-white/30">|</span>
+          <Key k="J" /> Weapon <span className="mx-2 text-white/30">|</span>
+          <Key k="I" /> Kick <span className="mx-2 text-white/30">|</span>
+          <Key k="S" /> Block <span className="mx-2 text-white/30">|</span>
           <Key k="K" /> Skill <span className="mx-2 text-white/30">|</span>
           <Key k="L" /> Ultimate <span className="mx-2 text-white/30">|</span>
           <Key k="SPACE" /> Dash
@@ -169,18 +172,11 @@ export function Select({ onPick, onBack }: { onPick: (h: HeroId) => void; onBack
       <div className="absolute left-7 right-7 top-[96px] flex gap-6">
         {ids.map((id, idx) => {
           const h = HEROES[id];
-          const sp = sprites[id];
           return (
             <div key={id} className="relative flex-1 h-[500px] glass rounded-3xl anim-fade-up group" style={{ animationDelay: `${idx * 0.12}s`, boxShadow: `0 0 50px ${h.color}33`, borderColor: `${h.color}66` }}>
               <div className="absolute inset-0 rounded-3xl overflow-hidden pointer-events-none" style={{ background: `radial-gradient(circle at 22% 45%, ${h.color}77, transparent 60%)` }} />
-              <div className="absolute left-[-14px] bottom-0 w-[300px]" style={{ height: 560 }}>
-                <img
-                  src={sp.url}
-                  alt={h.name}
-                  draggable={false}
-                  className="absolute bottom-0 left-0 h-full w-full object-contain object-bottom transition-transform duration-500 group-hover:scale-105"
-                  style={{ filter: `drop-shadow(0 0 20px ${h.color}aa)`, transformOrigin: "50% 100%", animation: `breathe 3.8s ease-in-out ${idx * -1.2}s infinite` }}
-                />
+              <div className="absolute left-[-4px] bottom-0 pointer-events-none">
+                <FighterPreview id={id} offset={idx * 3} width={300} height={500} />
               </div>
               <div className="absolute left-[292px] right-5 top-4 bottom-4 flex flex-col">
                 <div className="flex items-center gap-2 text-sm tracking-[0.25em] font-bold" style={{ color: h.color2 }}>
