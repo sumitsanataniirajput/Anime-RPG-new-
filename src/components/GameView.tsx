@@ -15,7 +15,7 @@ interface Props {
 const MODES: QualityMode[] = ["auto", 0, 1, 2];
 const LABEL = ["AUTO", "HIGH", "MED", "LOW"];
 
-type Act = "jump" | "atk" | "skill" | "ult" | "dash";
+type Act = "jump" | "atk" | "kick" | "skill" | "ult" | "dash";
 
 function isTouchDevice() {
   if (typeof window === "undefined") return false;
@@ -114,6 +114,10 @@ export default function GameView({ profile, battleIndex, onEnd, onQuit }: Props)
     },
     onContextMenu: (e: React.SyntheticEvent) => e.preventDefault(),
   });
+  const guard = (on: boolean) => () => {
+    const t = g();
+    if (t) t.touch.block = on;
+  };
   const tap = (a: Act) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.preventDefault();
@@ -176,7 +180,7 @@ export default function GameView({ profile, battleIndex, onEnd, onQuit }: Props)
               </button>
             </div>
             <FullscreenBtn className="text-xl" />
-            {!touch && <div className="text-xl text-white/70">J attack · K skill · L ultimate · SPACE dash · W jump</div>}
+            {!touch && <div className="text-xl text-white/70">A/D move · J weapon · I kick · hold S block (tap late to parry) · SPACE dash / backflip · W jump · K skill · L ultimate</div>}
           </div>
         )}
       </div>
@@ -187,12 +191,14 @@ export default function GameView({ profile, battleIndex, onEnd, onQuit }: Props)
           <div className="absolute" style={{ left: "calc(2.5vw + env(safe-area-inset-left))", bottom: u(5), width: u(50), height: u(42) }}>
             <PadBtn size={u(20)} label="◀" color="#6b7cff" style={{ left: 0, bottom: 0 }} {...hold("left")} />
             <PadBtn size={u(20)} label="▶" color="#6b7cff" style={{ left: u(23), bottom: 0 }} {...hold("right")} />
+            <PadBtn size={u(15)} label="BLOCK" color="#8a93b8" style={{ left: u(4), bottom: u(24) }} onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); guard(true)(); }} onPointerUp={guard(false)} onPointerCancel={guard(false)} />
             <PadBtn size={u(17)} label="JUMP" color="#2aa8ff" style={{ left: u(25), bottom: u(24) }} {...tap("jump")} />
           </div>
           <div className="absolute" style={{ right: "calc(2.5vw + env(safe-area-inset-right))", bottom: u(4), width: u(48), height: u(46) }}>
             <PadBtn size={u(25)} label="ATK" color="#ff3d71" style={{ right: 0, bottom: 0 }} {...tap("atk")} />
+            <PadBtn size={u(16)} label="KICK" color="#ff8a2a" style={{ right: u(21), bottom: u(20) }} {...tap("kick")} />
             <PadBtn size={u(17)} label="SKILL" color={hero.color} pct={st.skill} glow={st.skillReady} style={{ right: u(27), bottom: u(1) }} {...tap("skill")} />
-            <PadBtn size={u(17)} label="ULT" color="#ffb020" pct={st.ult >= 1 ? 1 : st.ult} glow={st.ult >= 1} style={{ right: u(21), bottom: u(20) }} {...tap("ult")} />
+            <PadBtn size={u(17)} label="ULT" color="#ffb020" pct={st.ult >= 1 ? 1 : st.ult} glow={st.ult >= 1} style={{ right: u(21), bottom: u(39) }} {...tap("ult")} />
             <PadBtn size={u(17)} label="DASH" color="#19c37d" pct={st.dash} style={{ right: u(1), bottom: u(28) }} {...tap("dash")} />
           </div>
         </>

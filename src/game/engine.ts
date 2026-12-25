@@ -1,6 +1,6 @@
-import { sprites, backgrounds, HALO_PAD, type Spr, type BgKey, type SprKey, type Pt } from "./assets";
-import { PoseState, drawRig, rigPoint, stepPose, PIVOT_V, type Pose } from "./rig";
-import { solvePose, type AnimIn } from "./anim";
+import { sprites, backgrounds, type Spr, type BgKey, type SprKey } from "./assets";
+import { Animator, type AnimIn } from "./animator";
+import { Puppet, BUF_W, BUF_H, BUF_OX, BUF_OY, type V } from "./puppet";
 import { SceneFx } from "./fx";
 import { HEROES, ENEMIES, BATTLES, heroStats, type Profile, type BattleResult, type EnemyDef, type EnemyAtk, type HeroDef } from "./data";
 import { sfx } from "./sfx";
@@ -12,13 +12,13 @@ const GROUND = 628;
 const LEFT = 80;
 const RIGHT = 1200;
 const GRAV = 2700;
-const BASE_H = 380; // on-screen sprite height (logical px)
+const RIG = 1.12; // skeleton units -> logical px
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const sign = (v: number) => (v < 0 ? -1 : 1);
 
-type St = "idle" | "run" | "atk" | "skill" | "ult" | "dash" | "hurt" | "dead" | "wind" | "act" | "rec";
+type St = "idle" | "run" | "block" | "atk" | "skill" | "ult" | "dash" | "hurt" | "dead" | "wind" | "act" | "rec";
 
 interface Trail {
   ax: number;
@@ -39,10 +39,12 @@ const TRAIL_COL: Record<SprKey, string> = {
 
 interface Fighter {
   id: SprKey;
-  ps: PoseState;
-  flipT: number;
-  wasAir: boolean;
-  lastVy: number;
+  anm: Animator;
+  pup: Puppet;
+  move: AnimIn["move"];
+  lastX: number;
+  blockT: number;
+  swing: ({ a: number; x: number; y: number } | null)[];
   trail: Trail[];
   trail2: Trail[];
   trailBreak: boolean;
@@ -76,7 +78,7 @@ interface Fighter {
   // player
   combo: number;
   comboT: number;
-  queued: boolean;
+  queued: "weapon" | "kick" | null;
   dashCd: number;
   hitSet: Set<Fighter>;
   // enemy
@@ -126,27 +128,28 @@ interface Part {
 }
 
 interface Ghost {
+  c: HTMLCanvasElement;
   x: number;
   y: number;
-  face: 1 | -1;
-  spr: Spr;
-  native: 1 | -1;
-  scale: number;
   life: number;
   max: number;
-  pose: Pose;
 }
 
 const SAK_COMBO = [
-  { dur: 0.3, hitAt: 0.09, dmg: 1, range: 175, lunge: 520, kb: 170, stun: 0.22 },
-  { dur: 0.3, hitAt: 0.09, dmg: 1.05, range: 175, lunge: 520, kb: 170, stun: 0.22 },
-  { dur: 0.52, hitAt: 0.2, dmg: 1.9, range: 215, lunge: 800, kb: 560, stun: 0.45 },
+  { dur: 0.36, hitAt: 0.13, dmg: 1, range: 190, lunge: 480, kb: 170, stun: 0.24 },
+  { dur: 0.36, hitAt: 0.13, dmg: 1.05, range: 190, lunge: 480, kb: 170, stun: 0.24 },
+  { dur: 0.66, hitAt: 0.29, dmg: 1.9, range: 230, lunge: 700, kb: 560, stun: 0.5 },
 ];
 const LUN_COMBO = [
-  { dur: 0.34, hitAt: 0.12, dmg: 0.85, range: 0, lunge: -120, kb: 80, stun: 0.12 },
-  { dur: 0.34, hitAt: 0.12, dmg: 0.85, range: 0, lunge: -120, kb: 80, stun: 0.12 },
-  { dur: 0.55, hitAt: 0.22, dmg: 1.6, range: 0, lunge: -260, kb: 420, stun: 0.35 },
+  { dur: 0.4, hitAt: 0.16, dmg: 0.9, range: 0, lunge: -110, kb: 80, stun: 0.14 },
+  { dur: 0.4, hitAt: 0.16, dmg: 0.9, range: 0, lunge: -110, kb: 80, stun: 0.14 },
+  { dur: 0.64, hitAt: 0.27, dmg: 1.7, range: 0, lunge: -240, kb: 420, stun: 0.38 },
 ];
+const KICK_COMBO = [
+  { dur: 0.42, hitAt: 0.15, dmg: 1.1, range: 180, lunge: 300, kb: 260, stun: 0.3 },
+  { dur: 0.56, hitAt: 0.22, dmg: 1.55, range: 200, lunge: 380, kb: 540, stun: 0.45 },
+];
+const AIR_ATK = { dur: 0.42, hitAt: 0.13, dmg: 1.3, range: 195, lunge: 360, kb: 320, stun: 0.35 };
 
 export interface GameOpts {
   profile: Profile;
@@ -184,8 +187,9 @@ export class Game {
   private ghosts: Ghost[] = [];
 
   private keys = new Set<string>();
-  private edge = { jump: false, atk: false, skill: false, ult: false, dash: false };
-  touch = { left: false, right: false };
+  private edge = { jump: false, atk: false, kick: false, skill: false, ult: false, dash: false };
+  touch = { left: false, right: false, block: false };
+  private ghostPool: HTMLCanvasElement[] = [];
 
   private phase: "intro" | "fight" | "win" | "lose" = "intro";
   private pt = 0;
@@ -246,10 +250,10 @@ export class Game {
   // ------------------------------------------------------------- setup
   private mk(id: SprKey, isP: boolean, spr: Spr, native: 1 | -1, scale: number, x: number, face: 1 | -1, hp: number): Fighter {
     return {
-      id, ps: new PoseState(), flipT: -1, wasAir: false, lastVy: 0, trail: [], trail2: [], trailBreak: true,
+      id, anm: new Animator(id), pup: new Puppet(id), move: "weapon", lastX: x, blockT: 0, swing: [null, null], trail: [], trail2: [], trailBreak: true,
       isP, spr, native, scale, x, y: 0, vx: 0, vy: 0, face, hp, hpTrail: hp, maxHp: hp, mp: 0, maxMp: 0, ult: 0,
       st: "idle", t: 0, dur: 0, hitAt: 0, fired: false, inv: 0, flash: 0, armorT: 0, frozen: 0, jumps: 0, alpha: 1, anim: Math.random() * 10,
-      combo: -1, comboT: 0, queued: false, dashCd: 0, hitSet: new Set(), cd: 1.4, phase2: false, tpX: 0, atk: null, jx: 0, jy: 0,
+      combo: -1, comboT: 0, queued: null, dashCd: 0, hitSet: new Set(), cd: 1.4, phase2: false, tpX: 0, atk: null, jx: 0, jy: 0,
     };
   }
 
@@ -307,7 +311,7 @@ export class Game {
     return this.paused;
   }
 
-  press(a: "jump" | "atk" | "skill" | "ult" | "dash") {
+  press(a: "jump" | "atk" | "kick" | "skill" | "ult" | "dash") {
     this.edge[a] = true;
   }
 
@@ -348,6 +352,7 @@ export class Game {
     this.keys.add(c);
     if (c === "KeyW" || c === "ArrowUp") this.edge.jump = true;
     if (c === "KeyJ" || c === "KeyZ") this.edge.atk = true;
+    if (c === "KeyI" || c === "KeyU" || c === "KeyV") this.edge.kick = true;
     if (c === "KeyK" || c === "KeyX") this.edge.skill = true;
     if (c === "KeyL" || c === "KeyC") this.edge.ult = true;
     if (c === "Space" || c === "ShiftLeft" || c === "ShiftRight") this.edge.dash = true;
@@ -358,7 +363,7 @@ export class Game {
   };
   private onBlur = () => {
     this.keys.clear();
-    this.touch.left = this.touch.right = false;
+    this.touch.left = this.touch.right = this.touch.block = false;
     if (this.phase === "fight") this.setPaused(true);
   };
 
@@ -564,28 +569,40 @@ export class Game {
         if (p.t >= p.dur) p.st = "idle";
         break;
       default: {
-        const target = ax * spd;
+        const n = canAct ? this.nearest() : null;
+        const k = this.keys;
+        const blocking = canAct && p.y <= 0 && (k.has("KeyS") || k.has("ArrowDown") || this.touch.block);
+        const engaged = !!n && Math.abs(n.x - p.x) < 560;
+        const back = engaged && ax !== 0 && sign(n!.x - p.x) !== ax;
+        const target = blocking ? 0 : ax * spd * (back ? 0.6 : 1);
         p.vx += (target - p.vx) * Math.min(1, dt * 16);
-        if (ax !== 0 && canAct) p.face = ax as 1 | -1;
-        p.st = ax !== 0 && p.y <= 0 ? "run" : "idle";
+        if (canAct) {
+          if (engaged && Math.abs(n!.x - p.x) > 24) p.face = n!.x > p.x ? 1 : -1;
+          else if (ax !== 0) p.face = ax as 1 | -1;
+        }
+        if (blocking) {
+          if (p.st !== "block") p.blockT = 0;
+          p.blockT += dt;
+          p.st = "block";
+        } else p.st = ax !== 0 && p.y <= 0 ? "run" : "idle";
         if (canAct) {
           if (E.dash && p.dashCd <= 0) this.startDash(p, ax);
           else if (E.ult && p.ult >= 100) this.startUlt(p);
           else if (E.skill && p.mp >= 30) this.startSkill(p);
-          else if (E.atk) this.startAttack(p);
+          else if (E.atk) this.startAttack(p, "weapon");
+          else if (E.kick) this.startAttack(p, "kick");
           else if (E.jump && p.jumps < 2) {
             p.vy = p.jumps === 0 ? 930 : 800;
             p.jumps++;
-            if (p.jumps === 2) p.flipT = 0;
+            p.st = "idle";
             sfx("jump");
             for (let i = 0; i < 6; i++) this.spawn(1, p.x + rand(-20, 20), GROUND - p.y, rand(-80, 80), rand(-30, 30), 0.3, rand(3, 6), "#fff");
           }
         }
       }
     }
-    E.jump = E.atk = E.skill = E.ult = E.dash = false;
+    E.jump = E.atk = E.kick = E.skill = E.ult = E.dash = false;
     this.physics(p, dt);
-    if (p.st === "run" && p.y <= 0 && Math.random() < dt * 14) this.spawn(1, p.x - p.face * 20, GROUND, rand(-30, 30), rand(-40, -10), 0.35, rand(3, 6), "rgba(255,255,255,.6)");
   }
 
   private physics(f: Fighter, dt: number) {
@@ -607,53 +624,73 @@ export class Game {
     if (n && Math.abs(n.x - p.x) < 520) p.face = n.x >= p.x ? 1 : -1;
   }
 
-  private startAttack(p: Fighter) {
+  private attackData(p: Fighter) {
+    if (p.move === "air" || p.move === "airkick") return AIR_ATK;
+    if (p.move === "kick") return KICK_COMBO[p.combo];
+    return (this.hero.id === "sakura" ? SAK_COMBO : LUN_COMBO)[p.combo];
+  }
+
+  private startAttack(p: Fighter, kind: "weapon" | "kick") {
     this.faceNearest(p);
-    const set = this.hero.id === "sakura" ? SAK_COMBO : LUN_COMBO;
-    const idx = p.comboT > 0 && p.combo >= 0 && p.combo < 2 ? p.combo + 1 : 0;
-    const c = set[idx];
-    p.combo = idx;
+    const air = p.y > 30;
+    const move: AnimIn["move"] = air ? (kind === "kick" ? "airkick" : "air") : kind;
+    const len = move === "kick" ? KICK_COMBO.length : 3;
+    const chain = !air && p.comboT > 0 && p.move === move && p.combo >= 0 && p.combo < len - 1;
+    p.combo = chain ? p.combo + 1 : 0;
+    p.move = move;
+    const c = this.attackData(p);
     p.st = "atk";
     p.t = 0;
     p.dur = c.dur;
     p.hitAt = c.hitAt;
     p.fired = false;
-    p.queued = false;
+    p.queued = null;
     p.comboT = c.dur + 0.4;
-    if (this.hero.id === "sakura") p.vx = 0;
-    sfx(this.hero.id === "sakura" ? "swing" : "magic");
+    p.swing = [null, null];
+    p.trailBreak = true;
+    const magic = this.hero.id === "luna" && kind === "weapon";
+    if (kind === "weapon" && !air) p.vx = 0;
+    if (air && p.vy < 150) p.vy = 150;
+    sfx(magic ? "magic" : "swing");
   }
 
   private tickAttack(p: Fighter, dt: number) {
-    const set = this.hero.id === "sakura" ? SAK_COMBO : LUN_COMBO;
-    const c = set[p.combo];
+    const c = this.attackData(p);
     p.t += dt;
-    if (this.edge.atk) p.queued = true;
+    if (this.edge.atk) p.queued = "weapon";
+    if (this.edge.kick) p.queued = "kick";
     if (!p.fired && p.t >= p.hitAt) {
       p.fired = true;
-      p.vx = p.face * c.lunge;
-      if (this.hero.id === "sakura") {
-        const hits = this.melee(p, c.range, c.dmg, { kb: c.kb, stun: c.stun, heavy: p.combo === 2 });
-        const sx = p.x + p.face * 80;
-        this.spawn(3, sx, GROUND - p.y - 120 + (p.combo === 1 ? 30 : 0), p.face, 0, 0.18, 130 + p.combo * 30, "#ff9ec0", p.face > 0 ? (p.combo === 1 ? 0.6 : -0.5) : Math.PI + (p.combo === 1 ? -0.6 : 0.5), 0, "");
-        if (!hits) sfx("swing");
+      const kick = p.move === "kick" || p.move === "airkick";
+      const magic = this.hero.id === "luna" && !kick;
+      p.vx = p.face * (magic ? c.lunge || -110 : Math.abs(c.lunge));
+      const heavy = p.combo === (p.move === "kick" ? 1 : 2);
+      if (magic) {
+        const big = heavy;
+        this.shoot({ kind: "bolt", x: p.x + p.face * 150, h: p.y + (big ? 115 : 170), vx: p.face * (big ? 1100 : 1500), vh: 0, r: big ? 34 : 22, dmg: c.dmg, side: "p", life: 0.9, pierce: false, color: big ? "#9fe1ff" : "#cdeeff", kb: c.kb, stun: c.stun });
+        this.spawn(2, p.x + p.face * 150, GROUND - p.y - 170, 0, 0, 0.3, 50, "#aee6ff");
+        // the staff itself also hits at close range
+        this.melee(p, 150, 0.4, { kb: c.kb, stun: c.stun });
       } else {
-        const big = p.combo === 2;
-        this.shoot({ kind: "bolt", x: p.x + p.face * 70, h: p.y + 125, vx: p.face * (big ? 1100 : 1500), vh: 0, r: big ? 34 : 22, dmg: c.dmg, side: "p", life: 0.9, pierce: false, color: big ? "#9fe1ff" : "#cdeeff", kb: c.kb, stun: c.stun });
-        this.spawn(1, p.x + p.face * 70, GROUND - p.y - 125, 0, 0, 0.2, big ? 44 : 28, "#8fd8ff");
-        this.spawn(2, p.x + p.face * 70, GROUND - p.y - 125, 0, 0, 0.3, 50, "#aee6ff");
+        this.melee(p, c.range, c.dmg, { kb: c.kb, stun: c.stun, heavy });
+        if (heavy && p.move === "weapon") {
+          this.spawn(2, p.x + p.face * 160, GROUND, 0, 0, 0.35, 120, "#ff9ec0");
+          this.petalBurst(p.x + p.face * 150, GROUND - 20, 12);
+          this.shake = Math.max(this.shake, 8);
+        }
       }
     }
-    if (p.queued && p.t >= p.dur * 0.62 && p.combo < 2) {
-      p.comboT = 0.3;
-      this.startAttack(p);
-      return;
+    const len = p.move === "kick" ? KICK_COMBO.length : p.move === "weapon" ? 3 : 1;
+    if (p.queued && p.fired && p.t >= p.dur * 0.68) {
+      const same = (p.queued === "kick") === (p.move === "kick");
+      if (!same || p.combo < len - 1) {
+        p.comboT = 0.3;
+        this.startAttack(p, p.queued);
+        return;
+      }
     }
-    p.vx *= Math.exp(-11 * dt);
-    if (p.t >= p.dur) {
-      p.st = "idle";
-      if (p.queued) this.startAttack(p);
-    }
+    if (p.y <= 0) p.vx *= Math.exp(-11 * dt);
+    if (p.t >= p.dur) p.st = "idle";
   }
 
   private startDash(p: Fighter, ax: number) {
@@ -663,8 +700,10 @@ export class Game {
     p.dashCd = 0.65;
     p.inv = Math.max(p.inv, 0.3);
     const d = ax !== 0 ? ax : p.face;
+    const n = this.nearest();
+    // dashing away from a nearby opponent is a backflip, otherwise a forward lunge
+    if (!(n && Math.abs(n.x - p.x) < 560 && sign(n.x - p.x) !== d)) p.face = d as 1 | -1;
     p.vx = d * 1300;
-    p.face = d as 1 | -1;
     sfx("dash");
     for (let i = 0; i < 8; i++) this.spawn(0, p.x, GROUND - p.y - rand(20, 160), -d * rand(300, 700), rand(-20, 20), 0.3, rand(2, 4), "#fff");
   }
@@ -675,7 +714,7 @@ export class Game {
     p.st = "skill";
     p.t = 0;
     p.fired = false;
-    p.queued = false;
+    p.queued = null;
     p.hitSet.clear();
     sfx("skill");
     if (this.hero.id === "sakura") {
@@ -906,6 +945,35 @@ export class Game {
     const p = this.player;
     if (p.inv > 0 || p.hp <= 0 || this.phase !== "fight") return;
     if (p.st === "ult" || p.st === "skill" || p.st === "dash") return;
+    if (p.st === "block" && (sign(fromX - p.x) === p.face || Math.abs(fromX - p.x) < 8)) {
+      const gx = p.x + p.face * 85;
+      const gy = GROUND - 180;
+      this.impact(gx, gy, "#aee6ff", false);
+      this.spawn(2, gx, gy, 0, 0, 0.3, 90, "#d6f3ff");
+      p.inv = 0.4;
+      p.vx = -p.face * 230;
+      sfx("block");
+      if (p.blockT < 0.2) {
+        this.spawn(5, p.x, GROUND - 330, 0, -90, 0.9, 40, "#8ff6ff", 0, 0, "PARRY!");
+        p.ult = Math.min(100, p.ult + 12);
+        this.hitstop = Math.max(this.hitstop, 0.1);
+        for (const e of this.enemies) {
+          if (e.hp > 0 && Math.abs(e.x - p.x) < 320) {
+            e.st = "hurt";
+            e.t = 0;
+            e.dur = 0.7;
+            e.atk = null;
+            e.vx = sign(e.x - p.x) * 380;
+          }
+        }
+      } else {
+        const chip = Math.max(1, Math.round(dmg * 0.15));
+        p.hp = Math.max(1, p.hp - chip);
+        this.spawn(5, p.x, GROUND - 310, 0, -80, 0.7, 26, "#aee6ff", 0, 0, String(chip));
+        this.shake = Math.max(this.shake, 6);
+      }
+      return;
+    }
     const d = Math.max(1, Math.round(dmg * rand(0.9, 1.1)));
     p.hp -= d;
     p.flash = 0.15;
@@ -931,7 +999,7 @@ export class Game {
     p.t = 0;
     p.dur = stun;
     p.vx = dir * kb;
-    p.queued = false;
+    p.queued = null;
   }
 
   private shoot(p: Partial<Proj> & Pick<Proj, "kind" | "x" | "h" | "vx" | "vh" | "r" | "dmg" | "side" | "life" | "color">) {
@@ -986,7 +1054,7 @@ export class Game {
         const hitGround = q.kind === "wave" ? pl.y < 75 : Math.abs(q.h - bodyY) < q.r + 95;
         if (dx < q.r + 34 && hitGround) {
           if (pl.inv <= 0 && pl.st !== "dash" && pl.st !== "ult" && pl.st !== "skill") {
-            this.hurtPlayer(q.dmg, q.x, 380, 0.3);
+            this.hurtPlayer(q.dmg, q.x - sign(q.vx) * 80, 380, 0.3);
             if (q.kind !== "wave") dead = true;
           }
         }
@@ -1137,13 +1205,13 @@ export class Game {
     e.fired = false;
     e.hitSet.clear();
     switch (a.type) {
-      case "strike": e.dur = 0.45; e.hitAt = 0.12; e.vx = e.face * 260; break;
+      case "strike": e.dur = 0.55; e.hitAt = 0.16; e.vx = e.face * 260; break;
       case "dash": e.dur = 0.5; e.vx = e.face * 1350; sfx("dash"); break;
       case "throw": e.dur = 0.5; e.hitAt = 0.12; break;
       case "slam": e.dur = 0.8; e.hitAt = 0.28; break;
       case "orbs": e.dur = 0.9; e.hitAt = 0.25; break;
       case "teleport": {
-        e.dur = 0.6;
+        e.dur = 0.65;
         e.hitAt = 0.2;
         e.x = clamp(p.x - p.face * 120, LEFT, RIGHT);
         if (e.x === LEFT || e.x === RIGHT) e.x = clamp(p.x + p.face * 120, LEFT, RIGHT);
@@ -1368,94 +1436,106 @@ export class Game {
 
   // ------------------------------------------------------------- render
   // ------------------------------------------------------------- animation
-  private animIn(f: Fighter): AnimIn {
-    const dh = BASE_H * f.scale;
-    return {
-      id: f.id,
-      isP: f.isP,
-      st: f.st,
-      t: f.t,
-      dur: f.dur,
-      hitAt: f.hitAt,
-      combo: f.combo,
-      atk: f.atk ? f.atk.type : null,
-      vx: f.vx,
-      vy: f.vy,
-      y: f.y,
-      face: f.face,
-      anim: f.anim,
-      jumps: f.jumps,
-      flipT: f.flipT,
-      phase2: f.phase2,
-      victory: f.isP && this.phase === "win" && f.hp > 0,
-      dw: (dh * f.spr.w) / f.spr.h,
-    };
-  }
-
   private stepAnim(dt: number) {
-    const all = [this.player, ...this.enemies];
-    for (const f of all) {
-      const ps = f.ps;
-      const { k, z } = solvePose(this.animIn(f), ps.tgt);
-      const air = f.y > 3 || f.vy > 1;
-      if (dt > 0) {
-        if (!f.wasAir && air && f.vy > 300) {
-          ps.kick("crouch", 0.2);
-          ps.kick("sy", -0.1);
-          ps.kick("sx", 0.06);
-        }
-        if (f.wasAir && !air && f.hp > 0) {
-          const amt = clamp(Math.abs(f.lastVy) / 1100, 0.25, 1);
-          ps.kick("crouch", 0.24 * amt);
-          ps.kick("sx", 0.1 * amt);
-          ps.kick("sy", -0.09 * amt);
-          f.flipT = -1;
-        }
-        if (air) f.lastVy = f.vy;
-        f.wasAir = air;
-        if (f.flipT >= 0) f.flipT += dt;
-      }
+    for (const f of [this.player, ...this.enemies]) {
       const frozen = !f.isP && f.frozen > 0;
-      stepPose(ps, frozen ? 0 : dt, k, z);
-      this.sampleTrails(f, frozen ? 0 : dt);
+      const step = frozen ? 0 : dt;
+      const scale = f.scale * RIG;
+      let dx = 0;
+      if (step > 0) {
+        dx = ((f.x - f.lastX) * f.face) / scale;
+        if (Math.abs(dx) > 60) dx = 0;
+        f.lastX = f.x;
+      }
+      f.anm.update(
+        {
+          id: f.id, isP: f.isP, st: f.st, t: f.t, dur: f.dur, hitAt: f.hitAt, combo: Math.max(0, f.combo), atk: f.atk ? f.atk.type : null,
+          move: f.move, vx: f.vx, vy: f.vy, y: f.y, face: f.face, jumps: f.jumps, dx, frozen,
+          victory: f.isP && this.phase === "win" && f.hp > 0 && this.pt > 0.7,
+        },
+        step,
+      );
+      f.pup.update(f.anm.cur, { x: f.x + f.jx, y: GROUND - f.y + f.jy, face: f.face, scale, spin: f.anm.spin }, step);
+      if (f.anm.stepped && f.y <= 0 && f.hp > 0) {
+        for (let i = 0; i < 3; i++) this.spawn(1, f.x + rand(-26, 26), GROUND + 2, -f.face * rand(10, 90), rand(-55, -10), 0.38, rand(4, 8), "rgba(255,240,240,.45)");
+        sfx("step");
+      }
+      this.sampleTrails(f, step);
     }
-  }
-
-  private trailActive(f: Fighter) {
-    return f.st === "atk" || f.st === "skill" || f.st === "ult" || f.st === "dash" || (f.st === "act" && f.atk?.type !== "throw" && f.atk?.type !== "orbs");
   }
 
   private sampleTrails(f: Fighter, dt: number) {
-    const lists = [f.trail, f.trail2];
-    for (const l of lists) {
+    for (const l of [f.trail, f.trail2]) {
       for (const t of l) t.life -= dt;
       while (l.length && l[0].life <= 0) l.shift();
     }
-    if (dt <= 0 || !this.trailActive(f)) {
-      if (dt > 0) f.trailBreak = true;
+    if (dt <= 0) return;
+    const { slashing, kicking } = f.anm;
+    if (!slashing && !kicking) {
+      f.trailBreak = true;
+      f.swing = [null, null];
       return;
     }
-    const sp = f.spr;
-    const an = sp.anchors;
-    const dh = BASE_H * f.scale;
-    const ox = f.x;
-    const oy = GROUND - f.y;
-    const sample = (list: Trail[], hand: Pt, tip: Pt) => {
-      const a = rigPoint(f.ps.cur, sp, dh, f.face, f.native, tip[0], tip[1], f.scale);
-      const bx = hand[0] + (tip[0] - hand[0]) * 0.3;
-      const by = hand[1] + (tip[1] - hand[1]) * 0.3;
-      const b = rigPoint(f.ps.cur, sp, dh, f.face, f.native, bx, by, f.scale);
-      list.push({ ax: ox + a.x, ay: oy + a.y, bx: ox + b.x, by: oy + b.y, life: 0.22, brk: f.trailBreak });
-      if (list.length > 16) list.shift();
+    const sample = (i: 0 | 1, list: Trail[], grip: V, inner: V, tip: V) => {
+      const a = Math.atan2(tip.y - grip.y, tip.x - grip.x);
+      const ro = Math.hypot(tip.x - grip.x, tip.y - grip.y);
+      const ri = Math.hypot(inner.x - grip.x, inner.y - grip.y);
+      const prev = f.swing[i];
+      let da = 0;
+      if (prev) da = Math.atan2(Math.sin(a - prev.a), Math.cos(a - prev.a));
+      const n = prev ? Math.max(1, Math.ceil(Math.abs(da) / 0.16)) : 1;
+      for (let k = 1; k <= n; k++) {
+        const u = k / n;
+        const ang = prev ? prev.a + da * u : a;
+        const x = prev ? prev.x + (grip.x - prev.x) * u : grip.x;
+        const y = prev ? prev.y + (grip.y - prev.y) * u : grip.y;
+        list.push({ ax: x + Math.cos(ang) * ro, ay: y + Math.sin(ang) * ro, bx: x + Math.cos(ang) * ri, by: y + Math.sin(ang) * ri, life: 0.1 + 0.08 * u, brk: !prev && k === 1 });
+      }
+      while (list.length > 40) list.shift();
+      f.swing[i] = { a, x: grip.x, y: grip.y };
     };
-    sample(f.trail, an.hand, an.tip);
-    if (an.tip2 && an.hand2) sample(f.trail2, an.hand2, an.tip2);
+    const sk = f.pup.skel;
+    if (kicking) {
+      const q = f.pup.foot();
+      sample(0, f.trail, f.pup.world(sk.hipF), q.a, q.b);
+    } else {
+      const m = f.pup.blade(0)!;
+      sample(0, f.trail, f.pup.world(sk.haF), m.a, m.b);
+      const o = f.pup.blade(1);
+      if (o) sample(1, f.trail2, f.pup.world(sk.haB), o.a, o.b);
+    }
     f.trailBreak = false;
   }
 
   private addGhost(f: Fighter, life: number) {
-    if (this.ghosts.length >= 7) return;
-    this.ghosts.push({ x: f.x, y: f.y, face: f.face, spr: f.spr, native: f.native, scale: f.scale, life, max: life, pose: { ...f.ps.cur } });
+    if (this.ghosts.length >= 6 || !f.pup.buf.width) return;
+    const used = new Set(this.ghosts.map((g) => g.c));
+    let c = this.ghostPool.find((q) => !used.has(q));
+    if (!c) {
+      c = document.createElement("canvas");
+      this.ghostPool.push(c);
+    }
+    c.width = f.pup.buf.width;
+    c.height = f.pup.buf.height;
+    const x = c.getContext("2d")!;
+    x.drawImage(f.pup.buf, 0, 0);
+    x.globalCompositeOperation = "source-atop";
+    x.fillStyle = f.pup.look.rim;
+    x.globalAlpha = 0.75;
+    x.fillRect(0, 0, c.width, c.height);
+    this.ghosts.push({ c, x: f.x + f.jx, y: GROUND - f.y + f.jy, life, max: life });
+  }
+
+  /** repaint every fighter into its buffer for this frame */
+  private paintFighters() {
+    const res = this.s * [1, 0.95, 0.85][this.q];
+    for (const f of [this.player, ...this.enemies]) {
+      if (f.alpha <= 0.01) continue;
+      f.pup.render(res);
+      if (f.flash > 0) f.pup.wash("#ffffff", Math.min(1, f.flash / 0.08) * 0.7);
+      if (f.frozen > 0 && !f.isP) f.pup.wash("#8fe0ff", 0.42);
+      if (f.st === "wind") f.pup.wash("#ff2846", Math.abs(Math.sin(f.t * 24)) * 0.42);
+    }
   }
 
   // ------------------------------------------------------------- render
@@ -1464,6 +1544,7 @@ export class Game {
     const s = this.s;
     const frozenWorld = this.paused || this.hitstop > 0 || !!this.cutin;
     this.stepAnim(frozenWorld ? 0 : raw * this.timeScale);
+    this.paintFighters();
     if (!this.paused) this.clock += raw;
     const T = this.clock;
 
@@ -1505,7 +1586,7 @@ export class Game {
       this.drawFighter(this.player, true, T);
     }
 
-    for (const g of this.ghosts) this.drawGhost(g, T);
+    for (const g of this.ghosts) this.drawGhost(g);
 
     // fighters (boss behind player)
     for (const e of this.enemies) if (e.alpha > 0.01) this.drawFighter(e, false, T);
@@ -1620,190 +1701,90 @@ export class Game {
     c.restore();
   }
 
-  private drawGhost(g: Ghost, T: number) {
+  private drawGhost(g: Ghost) {
     const c = this.ctx;
-    const dh = BASE_H * g.scale;
-    const k = g.life / g.max;
     c.save();
     c.globalCompositeOperation = this.lighter ? "lighter" : "source-over";
-    c.translate(g.x + g.face * g.pose.ox * g.scale, GROUND - g.y + g.pose.oy * g.scale);
-    c.translate(0, -PIVOT_V * dh);
-    c.rotate(g.pose.rot * g.face);
-    c.translate(0, PIVOT_V * dh);
-    c.scale(g.face * g.native, 1);
-    drawRig(c, g.spr.rim, g.spr, dh, g.pose, { fwd: g.native, strips: 18, time: T, alpha: k * 0.5 });
+    c.globalAlpha = (g.life / g.max) * 0.42;
+    c.drawImage(g.c, g.x - BUF_OX, g.y - BUF_OY, BUF_W, BUF_H);
     c.restore();
   }
 
   private drawFighter(f: Fighter, reflect: boolean, T: number) {
     const c = this.ctx;
-    const sp = f.spr;
-    const dh = BASE_H * f.scale;
-    const dw = (dh * sp.w) / sp.h;
-    const P = f.ps.cur;
-    const kk = f.scale;
-    let alpha = f.alpha;
-    if (f.isP && f.inv > 0 && f.st !== "dash" && f.st !== "ult" && f.st !== "skill") alpha *= Math.sin(f.inv * 50) > 0 ? 1 : 0.55;
-    if (f.st === "dead" && f.isP) alpha = 1;
-    const strips = this.q >= 2 ? 14 : 26;
-    const jx = f.jx;
-    const jy = f.jy;
+    let alpha = clamp(f.alpha, 0, 1);
+    if (f.isP && f.hp > 0 && f.inv > 0 && f.st !== "dash" && f.st !== "ult" && f.st !== "skill" && f.st !== "block") alpha *= Math.sin(f.inv * 50) > 0 ? 1 : 0.6;
+    if (!f.pup.buf.width || alpha <= 0.01) return;
+    const x = f.x + f.jx;
 
     if (reflect) {
-      if (f.y > 220 || alpha < 0.2) return;
+      if (f.y > 220) return;
       c.save();
-      c.translate(f.x + jx + f.face * P.ox * kk, GROUND + f.y + 4 - P.oy * kk - jy);
+      c.translate(x, GROUND + f.y + 6 - f.jy);
       c.scale(1, -1);
-      c.translate(0, -PIVOT_V * dh);
-      c.rotate(P.rot * f.face);
-      c.translate(0, PIVOT_V * dh);
-      if (P.spin) {
-        c.translate(0, -0.5 * dh);
-        c.rotate(P.spin * f.face);
-        c.translate(0, 0.5 * dh);
-      }
-      c.scale(f.face * f.native, 1);
-      drawRig(c, sp.img, sp, dh, P, { fwd: f.native, strips: 10, time: T, alpha: 0.2 * clamp(alpha, 0, 1), fadeBelow: 0.42 });
+      c.globalAlpha = 0.16 * alpha;
+      f.pup.blit(c, 0, 0);
       c.restore();
       return;
     }
 
-    // boss aura
-    if (!f.isP && f.phase2 && f.hp > 0 && this.lighter) {
-      c.globalCompositeOperation = "lighter";
-      c.globalAlpha = 0.28 + Math.sin(f.anim * 6) * 0.08;
-      const g = c.createRadialGradient(f.x, GROUND - f.y - 190, 20, f.x, GROUND - f.y - 190, 230);
-      g.addColorStop(0, "rgba(255,60,80,.9)");
-      g.addColorStop(1, "rgba(255,60,80,0)");
-      c.fillStyle = g;
-      c.fillRect(f.x - 240, GROUND - f.y - 430, 480, 480);
-      c.globalCompositeOperation = "source-over";
-      c.globalAlpha = 1;
-    }
-
-    c.save();
-    c.translate(f.x + jx + f.face * P.ox * kk, GROUND - f.y + P.oy * kk + jy);
-    c.translate(0, -PIVOT_V * dh);
-    c.rotate(P.rot * f.face);
-    c.translate(0, PIVOT_V * dh);
-    if (P.spin) {
-      c.translate(0, -0.5 * dh);
-      c.rotate(P.spin * f.face);
-      c.translate(0, 0.5 * dh);
-    }
-    c.scale(f.face * f.native, 1);
-
-    // coloured glow halo (character "presence")
-    if (this.lighter && f.hp > 0) {
-      let ga = f.isP ? 0.3 + Math.sin(f.anim * 2.2) * 0.07 : 0.2 + Math.sin(f.anim * 2.2) * 0.05;
-      if (f.st === "ult") ga = 0.85;
-      else if (f.st === "skill" || f.st === "dash") ga = 0.6;
-      else if (f.st === "wind") ga = 0.4 + Math.abs(Math.sin(f.t * 22)) * 0.5;
-      const pad = (HALO_PAD * dh) / sp.h;
+    // aura for the awakened boss and charging heroes
+    const aura = !f.isP && f.phase2 && f.hp > 0 ? "255,60,80" : f.isP && (f.st === "ult" || f.st === "skill") ? (f.id === "luna" ? "110,190,255" : "255,110,170") : "";
+    if (aura && this.lighter) {
+      const cy = GROUND - f.y - 180;
       c.save();
       c.globalCompositeOperation = "lighter";
-      c.globalAlpha = clamp(alpha, 0, 1) * clamp(ga, 0, 1);
-      c.scale(P.sx, P.sy);
-      c.drawImage(sp.halo, -sp.ax * dw - pad, -dh - pad, dw + pad * 2, dh + pad * 2);
+      c.globalAlpha = 0.3 + Math.sin(T * 14) * 0.08;
+      const g = c.createRadialGradient(x, cy, 20, x, cy, 230);
+      g.addColorStop(0, `rgba(${aura},.9)`);
+      g.addColorStop(1, `rgba(${aura},0)`);
+      c.fillStyle = g;
+      c.fillRect(x - 240, cy - 240, 480, 480);
       c.restore();
     }
 
-    drawRig(c, sp.img, sp, dh, P, { fwd: f.native, strips, time: T, alpha: clamp(alpha, 0, 1) });
-
-    // hit flash / telegraph tint
-    const fl = f.flash > 0 ? Math.min(1, f.flash / 0.08) * 0.65 : 0;
-    if (fl > 0) drawRig(c, sp.flash, sp, dh, P, { fwd: f.native, strips, time: T, alpha: clamp(alpha, 0, 1) * fl });
-    let tint = 0;
-    if (f.st === "wind") tint = Math.abs(Math.sin(f.t * 24)) * 0.5;
-    if (f.frozen > 0 && !f.isP) tint = Math.max(tint, 0.32);
-    if (tint > 0) {
-      const col = f.frozen > 0 && f.st !== "wind" ? sp.flash : sp.rim;
-      drawRig(c, col, sp, dh, P, { fwd: f.native, strips, time: T, alpha: clamp(alpha, 0, 1) * tint });
-    }
-    c.restore();
+    c.globalAlpha = alpha;
+    f.pup.blit(c, x, GROUND - f.y + f.jy);
     c.globalAlpha = 1;
 
-    // weapon / focus glows that follow the posed art
-    if (this.lighter && f.hp > 0) this.drawFocusFx(f, dh, T);
+    if (this.lighter && f.hp > 0) this.drawFocusFx(f, T);
 
-    // warning mark
     if (f.st === "wind") {
       c.font = "900 54px 'Russo One', sans-serif";
       c.textAlign = "center";
       c.lineWidth = 6;
       c.strokeStyle = "#300";
       c.fillStyle = "#ff3b4e";
-      const yy = GROUND - f.y - dh - 18 - Math.abs(Math.sin(f.t * 18)) * 8 + P.oy * kk;
+      const yy = GROUND - f.y - 350 * f.scale - Math.abs(Math.sin(f.t * 18)) * 8;
       c.strokeText("!", f.x, yy);
       c.fillText("!", f.x, yy);
     }
   }
 
-  /** glints on the crystal / blades etc. that follow the animated pose */
-  private drawFocusFx(f: Fighter, dh: number, T: number) {
+  /** glints on the crystal / blades that follow the animated skeleton */
+  private drawFocusFx(f: Fighter, T: number) {
     const c = this.ctx;
-    const sp = f.spr;
-    const an = sp.anchors;
-    const ox = f.x;
-    const oy = GROUND - f.y;
-    const glow = (pt: Pt, r: number, rgb: string, a: number) => {
-      const q = rigPoint(f.ps.cur, sp, dh, f.face, f.native, pt[0], pt[1], f.scale);
-      const x = ox + q.x;
-      const y = oy + q.y;
-      const g = c.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, `rgba(${rgb},${a})`);
-      g.addColorStop(1, `rgba(${rgb},0)`);
-      c.fillStyle = g;
-      c.fillRect(x - r, y - r, r * 2, r * 2);
-      return { x, y };
-    };
+    const tip = f.pup.blade(0)!.b;
+    const rgb = { sakura: "255,170,205", luna: "140,220,255", rogue: "200,140,255", knight: "120,255,235", boss: "255,60,80" }[f.id];
+    const charge = f.st === "skill" || f.st === "ult" || f.st === "wind" ? 1.8 : 1;
+    const r = (f.id === "luna" ? 54 : 34) * charge;
     c.save();
     c.globalCompositeOperation = "lighter";
-    const pulse = 0.75 + Math.sin(T * 5 + f.anim) * 0.25;
-    const charge = f.st === "skill" || f.st === "ult" || f.st === "wind" ? 1.8 : 1;
-    switch (f.id) {
-      case "luna": {
-        const q = glow(an.tip, 56 * charge, "140,220,255", 0.6 * pulse);
-        if (Math.random() < 0.18) this.spawn(1, q.x + rand(-14, 14), q.y + rand(-14, 14), rand(-20, 20), rand(-60, -20), 0.6, rand(2, 4), "#bfeaff");
-        break;
-      }
-      case "sakura": {
-        const a = f.st === "atk" || f.st === "skill" || f.st === "ult" ? 1 : 0.35;
-        glow(an.tip, 46, "255,170,205", 0.5 * a);
-        glow(an.hand, 34, "255,200,220", 0.32 * a);
-        if (Math.random() < 0.1) {
-          const q = rigPoint(f.ps.cur, sp, dh, f.face, f.native, an.tip[0] - 0.12, an.tip[1] + 0.06, f.scale);
-          this.spawn(4, ox + q.x, oy + q.y, rand(-30, 30), rand(10, 40), 1.1, rand(5, 8), "#ffc2d6", rand(0, 6), rand(-4, 4));
-        }
-        break;
-      }
-      case "rogue":
-        glow(an.tip, 34, "200,140,255", 0.4 * pulse);
-        if (an.tip2) glow(an.tip2, 34, "200,140,255", 0.4 * pulse);
-        if (Math.random() < 0.2) {
-          const q = rigPoint(f.ps.cur, sp, dh, f.face, f.native, 0.45, 0.62, f.scale);
-          this.spawn(1, ox + q.x + rand(-30, 30), oy + q.y + rand(-30, 30), rand(-20, 20), rand(-40, -10), 0.7, rand(3, 6), "#7a3cc2");
-        }
-        break;
-      case "knight":
-        glow(an.tip, 52, "120,255,235", 0.45 * pulse * charge);
-        glow(an.core, 60, "110,255,230", 0.12 * pulse);
-        break;
-      case "boss": {
-        glow(an.tip, 60, "255,60,80", 0.5 * pulse * charge);
-        glow(an.head, 36, "255,80,100", 0.22 * pulse);
-        if (Math.random() < 0.3) this.spawn(7, ox + rand(-90, 90), oy - rand(60, 330), rand(-20, 20), rand(-90, -40), rand(1, 1.8), rand(2, 4), "#ff4a5a");
-        break;
-      }
-    }
+    const g = c.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, r);
+    g.addColorStop(0, `rgba(${rgb},${(f.id === "luna" ? 0.6 : 0.4) * (0.75 + Math.sin(T * 5 + f.anim) * 0.25)})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    c.fillStyle = g;
+    c.fillRect(tip.x - r, tip.y - r, r * 2, r * 2);
     c.restore();
+    if (f.id === "luna" && Math.random() < 0.15) this.spawn(1, tip.x + rand(-14, 14), tip.y + rand(-14, 14), rand(-20, 20), rand(-60, -20), 0.6, rand(2, 4), "#bfeaff");
+    if (f.id === "boss" && Math.random() < 0.25) this.spawn(7, f.x + rand(-90, 90), GROUND - f.y - rand(60, 330), rand(-20, 20), rand(-90, -40), rand(1, 1.8), rand(2, 4), "#ff4a5a");
   }
 
   private drawTrails() {
     const c = this.ctx;
     const all = [this.player, ...this.enemies];
     c.save();
-    c.globalCompositeOperation = this.lighter ? "lighter" : "source-over";
+    c.globalCompositeOperation = "source-over";
     for (const f of all) {
       const col = TRAIL_COL[f.id];
       for (const list of [f.trail, f.trail2]) {
@@ -1812,8 +1793,8 @@ export class Game {
           const a = list[i - 1];
           const b = list[i];
           if (b.brk) continue;
-          const k = clamp(b.life / 0.22, 0, 1);
-          c.globalAlpha = k * 0.85;
+          const k = clamp(b.life / 0.16, 0, 1);
+          c.globalAlpha = k * 0.95;
           const g = c.createLinearGradient(b.bx, b.by, b.ax, b.ay);
           g.addColorStop(0, "rgba(255,255,255,0)");
           g.addColorStop(0.55, col);
@@ -1826,6 +1807,13 @@ export class Game {
           c.lineTo(b.bx, b.by);
           c.closePath();
           c.fill();
+          // bright cutting edge
+          c.strokeStyle = "#ffffff";
+          c.lineWidth = 1 + k * 4;
+          c.beginPath();
+          c.moveTo(a.ax, a.ay);
+          c.lineTo(b.ax, b.ay);
+          c.stroke();
         }
       }
     }
@@ -2477,17 +2465,16 @@ export class Game {
 
     // ---- skill slots (keyboard play; touch play has real buttons)
     if (!this.opts.touch) {
-      const r = 40;
-      const y = H - 92;
-      const sk = 34 / 34;
-      void sk;
-      this.slot(70, y, r, "atk", "J", "ATTACK", 1, hero.color);
-      this.slot(200, y, r, "skill", "K", "SKILL", clamp(p.mp / 30, 0, 1), hero.color);
-      this.slot(330, y, r, "ult", "L", "ULT", clamp(p.ult / 100, 0, 1), "#ffd23f");
-      this.slot(460, y, r, "dash", "SPACE", "DASH", clamp(1 - p.dashCd / 0.65, 0, 1), "#6ee7b7");
+      const r = 28;
+      const y = H - 42;
+      this.slot(54, y, r, "atk", "J", "ATTACK", 1, hero.color);
+      this.slot(140, y, r, "skill", "K", "SKILL", clamp(p.mp / 30, 0, 1), hero.color);
+      this.slot(226, y, r, "ult", "L", "ULT", clamp(p.ult / 100, 0, 1), "#ffd23f");
+      this.slot(320, y, r, "dash", "SPACE", "DASH", clamp(1 - p.dashCd / 0.65, 0, 1), "#6ee7b7");
+      this.label("I  KICK   ·   hold S  BLOCK / PARRY", W - 22, H - 16, 17, "rgba(255,255,255,.9)", "right");
       if (this.time < 12 && this.phase === "fight") {
         c.globalAlpha = clamp((12 - this.time) / 2, 0, 0.9);
-        this.label("A / D  MOVE     W  JUMP (DOUBLE)", W - 40, H - 28, 22, "#fff", "right");
+        this.label("A / D  MOVE     W  JUMP (DOUBLE)", W - 22, H - 44, 20, "#fff", "right");
         c.globalAlpha = 1;
       }
     }

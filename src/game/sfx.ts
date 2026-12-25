@@ -56,10 +56,12 @@ function hiss(dur: number, vol: number, freq: number, delay = 0, q = 1) {
   s.stop(t + dur + 0.02);
 }
 
-export type Sfx = "swing" | "hit" | "heavy" | "hurt" | "jump" | "dash" | "magic" | "skill" | "ult" | "ko" | "warn" | "ui" | "boom" | "levelup";
+export type Sfx = "swing" | "hit" | "heavy" | "hurt" | "jump" | "dash" | "magic" | "skill" | "ult" | "ko" | "warn" | "ui" | "boom" | "levelup" | "step" | "block";
 
 export function sfx(k: Sfx) {
   switch (k) {
+    case "step": hiss(0.06, 0.09, 420, 0, 0.8); break;
+    case "block": tone("square", 1500, 700, 0.09, 0.09); hiss(0.1, 0.25, 4800, 0, 2); break;
     case "swing": hiss(0.14, 0.18, 5000, 0, 0.8); break;
     case "hit": hiss(0.09, 0.3, 2400, 0, 0.7); tone("square", 220, 70, 0.08, 0.12); break;
     case "heavy": hiss(0.2, 0.4, 1800, 0, 0.6); tone("sawtooth", 150, 40, 0.2, 0.25); break;
